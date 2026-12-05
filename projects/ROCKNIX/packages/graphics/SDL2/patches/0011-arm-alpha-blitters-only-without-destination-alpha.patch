@@ -1,0 +1,25 @@
+From: Krzysztof Sokołowski
+Subject: video: ARM alpha blitters only for destinations without alpha
+
+The ARM NEON and ARM SIMD per-pixel alpha blitters leave the destination
+alpha untouched. Use them only when the destination has no alpha and keep
+the C blitter for ARGB destinations, where text blended onto a transparent
+surface otherwise stayed fully transparent.
+
+--- a/src/video/SDL_blit_A.c
++++ b/src/video/SDL_blit_A.c
+@@ -1472,12 +1472,12 @@
+ #endif /* __MMX__ || __3dNOW__ */
+                 if (sf->Amask == 0xff000000) {
+ #ifdef SDL_ARM_NEON_BLITTERS
+-                    if (SDL_HasNEON()) {
++                    if (SDL_HasNEON() && df->Amask == 0) {
+                         return BlitRGBtoRGBPixelAlphaARMNEON;
+                     }
+ #endif
+ #ifdef SDL_ARM_SIMD_BLITTERS
+-                    if (SDL_HasARMSIMD()) {
++                    if (SDL_HasARMSIMD() && df->Amask == 0) {
+                         return BlitRGBtoRGBPixelAlphaARMSIMD;
+                     }
+ #endif

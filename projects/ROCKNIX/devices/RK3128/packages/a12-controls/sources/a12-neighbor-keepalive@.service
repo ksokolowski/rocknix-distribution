@@ -1,0 +1,11 @@
+[Unit]
+Description=Network neighbour announcement on %i
+# Started by 90-a12-neighbor-keepalive.rules for rtl8xxxu adapters; stops
+# when the adapter goes away.
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device
+
+[Service]
+ExecStart=/usr/bin/a12-neighbor-keepalive loop
+Restart=on-failure
+RestartSec=20

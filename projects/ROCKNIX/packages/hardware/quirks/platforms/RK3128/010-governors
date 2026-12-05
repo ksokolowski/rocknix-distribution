@@ -1,0 +1,20 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+. /etc/profile.d/001-functions
+
+cat >/storage/.config/profile.d/010-governors <<'EOF2'
+CPU_FREQ=("/sys/devices/system/cpu/cpufreq/policy0")
+GPU_FREQ=(/sys/class/devfreq/*.gpu)
+DMC_FREQ=()
+EOF2
+
+# Cards set up before the menu ran schedutil kept the "performance" that
+# 008-perfmode stored; switch it once, a later choice in ES stays.
+function a12_menu_governor_migration() {
+  [ -e "$1" ] && return 0
+  if [ "$(get_setting system.cpugovernor)" = "performance" ]; then
+    set_setting system.cpugovernor schedutil
+  fi
+  touch "$1"
+}
+a12_menu_governor_migration /storage/.config/a12-menu-governor-migrated
