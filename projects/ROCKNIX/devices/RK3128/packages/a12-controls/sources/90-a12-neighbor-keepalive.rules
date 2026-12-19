@@ -1,0 +1,4 @@
+# rtl8xxxu adapters (the RTL8188EU and RTL8192EU tested) do not answer
+# broadcast ARP requests on this kernel (TEST_LOG tests 21, 111-112): keep the
+# neighbours updated while one is plugged in.
+ACTION=="add", SUBSYSTEM=="net", DRIVERS=="rtl8xxxu", TAG+="systemd", ENV{SYSTEMD_WANTS}+="a12-neighbor-keepalive@%k.service"

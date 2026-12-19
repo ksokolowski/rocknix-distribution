@@ -111,6 +111,9 @@ pre_configure_target(){
                           -DRENDER_D3D=OFF \
                           -DPIPEWIRE=ON \
                           -DPULSEAUDIO=ON"
+  if [ "${TARGET_ARCH}" = "arm" ]; then
+    PKG_CMAKE_OPTS_TARGET+=" -DSDL_ARMNEON=ON -DSDL_ARMSIMD=ON -DARMNEON_FOUND=ON -DARMSIMD_FOUND=ON"
+  fi
 }
 
 post_makeinstall_target() {

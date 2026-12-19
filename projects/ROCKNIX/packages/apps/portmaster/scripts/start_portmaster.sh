@@ -31,11 +31,17 @@ if [ ! -f "/storage/roms/ports/PortMaster/pugwash" ]; then
     rm -r /storage/roms/ports/PortMaster
 fi
 
-#Make sure roms/ports/PortMaster folder exists
-if [ ! -d "/storage/roms/ports/PortMaster" ]; then
-    unzip /usr/config/PortMaster/release/PortMaster.zip -d /storage/roms/ports/
-    chmod +x /storage/roms/ports/PortMaster/PortMaster.sh
-fi
+#Install the bundled PortMaster when it is missing or older than the bundle
+function install_bundled_portmaster() {
+  local bundled installed
+  bundled=$(unzip -p "$1" PortMaster/version 2>/dev/null)
+  installed=$(cat "$2/PortMaster/version" 2>/dev/null)
+  if [ ! -d "$2/PortMaster" ] || [[ "${installed}" < "${bundled}" ]]; then
+    unzip -oq "$1" -d "$2/"
+    chmod +x "$2/PortMaster/PortMaster.sh"
+  fi
+}
+install_bundled_portmaster /usr/config/PortMaster/release/PortMaster.zip /storage/roms/ports
 
 #We dont use tasksetter, delete it
 if [ -f /storage/roms/ports/PortMaster/tasksetter ]; then
@@ -43,6 +49,19 @@ if [ -f /storage/roms/ports/PortMaster/tasksetter ]; then
 fi
 
 #Use PortMasters gptokeyb
+case "$(uname -m)" in
+  armv7*|armv8l)
+    mkdir -p /storage/.cache/portmaster/tmp
+    export TMPDIR=/storage/.cache/portmaster/tmp
+    for helper in gptokeyb gptokeyb2 sdl2imgshow sdl_resolution innoextract xdelta3 7zzs; do
+      if [ -f "/storage/roms/ports/PortMaster/${helper}.armhf" ]; then
+        cp -f "/storage/roms/ports/PortMaster/${helper}.armhf" "/storage/roms/ports/PortMaster/${helper}"
+        chmod +x "/storage/roms/ports/PortMaster/${helper}"
+      fi
+    done
+    ;;
+esac
+
 rm gptokeyb
 cp /storage/roms/ports/PortMaster/gptokeyb gptokeyb
 
@@ -70,6 +89,13 @@ else
   xmlstarlet ed --inplace --subnode "/gameList/folder[last()]" --type elem -n hidden -v "true" /storage/roms/ports/gamelist.xml
 fi
 
-#Start PortMaster
+#Start PortMaster in games.slice, like games
+function portmaster_scope() {
+  if [ -d /run/systemd/system ]; then
+    systemd-run --scope --quiet --slice=games.slice --unit="portmaster-$$" -- "$@"
+  else
+    "$@"
+  fi
+}
 cd /storage/roms/ports/PortMaster
-./PortMaster.sh 2>/dev/null
+portmaster_scope ./PortMaster.sh 2>/dev/null

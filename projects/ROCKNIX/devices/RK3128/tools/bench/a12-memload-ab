@@ -1,0 +1,85 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Run on the PC. MGLRU off/on comparison with a12-memload on an A12 or A13,
+# launched from EmulationStation like a game (runemu: ES frozen, games.slice,
+# games governor). Silent: the bench opens no audio device.
+#   a12-memload-ab [HOST]          HOST defaults to $A12_HOST
+# Environment: ARMS ("n y n y n y"), FRAMES (1800), BIN (directory with the
+# ARM builds a12-memload-sdl), CORE (file read as game code).
+# One launch only: if ES does not start the bench, ES is restarted so no
+# launch stays queued for the next button press.
+set -euo pipefail
+host=${1:-${A12_HOST:?set A12_HOST or pass HOST}}
+arms=${ARMS:-n y n y n y}
+frames=${FRAMES:-1800}
+core=${CORE:-/usr/lib/libretro/fbneo_libretro.so}
+bin=${BIN:?set BIN to the directory with the ARM build of a12-memload-sdl}
+opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+      -o PubkeyAuthentication=no -o ConnectTimeout=8)
+ssh_() { sshpass -p "${A12_PASSWORD:-rocknix}" ssh "${opts[@]}" "root@$host" "$@"; }
+scp_() { sshpass -p "${A12_PASSWORD:-rocknix}" scp "${opts[@]}" "$@"; }
+B=/storage/bench/memload
+port=/storage/roms/ports/A12-Memory-Bench.sh
+api=http://127.0.0.1:1234
+
+ssh_ "mkdir -p $B"
+scp_ "$bin/a12-memload-sdl" "$(dirname "$0")/a12-es-wake" "root@$host:$B/"
+ssh_ "chmod +x $B/a12-memload-sdl $B/a12-es-wake
+printf '%s\n' '$arms' > $B/arms
+printf '%s\n' '$frames' > $B/frames
+printf '%s\n' '$core' > $B/core
+cat > $port <<'EOF'
+#!/bin/bash
+# A12 memory bench (a12-memload): MGLRU off/on, silent.
+B=$B
+export SDL_AUDIODRIVER=dummy
+out=\$B/results-\$(date +%Y%m%d-%H%M%S).txt
+\"\$B/a12-memload-sdl\" -v -A \"\$(cat \$B/arms)\" -n \"\$(cat \$B/frames)\" \\
+  -f \"\$(cat \$B/core)\" -l memload >\"\$out\" 2>\"\$B/last-stderr.txt\"
+echo \"exit=\$?\" >>\"\$out\"
+ln -sf \"\$out\" \$B/latest.txt
+EOF
+chmod +x $port
+gl=/storage/roms/ports/gamelist.xml
+grep -q 'A12-Memory-Bench.sh' \$gl || sed -i 's|</gameList>|  <game>\n    <path>./A12-Memory-Bench.sh</path>\n    <name>A12 Memory Bench</name>\n    <desc>Silent synthetic memory workload: MGLRU off/on. Any button stops it.</desc>\n  </game>\n</gameList>|' \$gl
+rm -f '/storage/roms/ports/A12 Memory Bench.sh' $B/a12-memload-series $B/wake.py"
+
+ssh_ "curl -sf $api/runningGame | grep -q 'NO GAME RUNNING'" ||
+	{ echo "a12-memload-ab: a game is running on $host; not launching" >&2; exit 1; }
+if ! ssh_ "curl -s $api/systems/ports/games | grep -q A12-Memory-Bench"; then
+	echo "ES does not list the bench yet: restarting ES"
+	ssh_ "systemctl restart emustation"
+	for i in $(seq 30); do
+		sleep 3
+		ssh_ "curl -s $api/systems/ports/games | grep -q A12-Memory-Bench" && break
+	done
+fi
+before=$(ssh_ "readlink $B/latest.txt || true")
+echo "launching on $host: arms '$arms', $frames frames each"
+ssh_ "curl -s -d '$port' $api/launch >/dev/null; $B/a12-es-wake"
+started=
+for i in $(seq 20); do
+	sleep 1
+	ssh_ "pidof a12-memload-sdl >/dev/null" && { started=1; break; }
+done
+if [ -z "$started" ]; then
+	echo "a12-memload-ab: ES did not start the bench; restarting ES to drop the queued launch" >&2
+	ssh_ "systemctl restart emustation"
+	exit 1
+fi
+echo "running (pid $(ssh_ pidof a12-memload-sdl))"
+while ssh_ "pidof a12-memload-sdl >/dev/null"; do sleep 5; done
+sleep 2
+out=$(ssh_ "readlink $B/latest.txt || true")
+[ -n "$out" ] && [ "$out" != "$before" ] ||
+	{ echo "a12-memload-ab: no new result file" >&2; ssh_ "cat $B/last-stderr.txt" >&2; exit 1; }
+ssh_ "cat $out" | tee "${OUT:-/dev/null}" | awk '
+/^RESULT/ { a = ""; for (i = 2; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+	a = substr(v["label"], length(v["label"])); n[a]++
+	sw[a] += v["pswpin"]; rf[a] += v["workingset_refault_file"]
+	rd[a] += v["disk_rd_sect"] / 2048; sl[a] += v["slow_frames"]
+	printf "%-12s swap-in %7d  code re-reads %7d  SD read %6.1f MB  slow frames %4d\n",
+		v["label"], v["pswpin"], v["workingset_refault_file"], v["disk_rd_sect"] / 2048, v["slow_frames"] }
+/^exit=/ { print }
+END { for (a in n) printf "mean %-7s swap-in %7.0f  code re-reads %7.0f  SD read %6.1f MB  slow frames %6.1f  (%d runs)\n",
+	a == "n" ? "off" : a == "y" ? "on" : a, sw[a] / n[a], rf[a] / n[a], rd[a] / n[a], sl[a] / n[a], n[a] }'

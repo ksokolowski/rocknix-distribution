@@ -1,0 +1,56 @@
+Subject: [PATCH] wifi: rtl8xxxu: keep group keys in the default key slots
+
+rtl8xxxu_set_key() puts every key into the first free security CAM
+entry, but REG_SECURITY_CFG sets SEC_CFG_RXBC_USE_DEFKEY, so the chip
+decrypts broadcast and multicast frames with the default key at the
+entry matching the key index. In station mode the AP's group key
+(index 1) usually arrives first and lands in entry 0, and the pairwise
+key then takes entry 1: group-addressed frames are decrypted with the
+pairwise key and dropped. Unicast works, but broadcast ARP requests are
+never answered, so other hosts reach the station only through a static
+ARP entry.
+
+In station mode, store group keys at the entry of their key index and
+allocate the other keys from entry 4 upwards. If that entry is in use,
+let mac80211 handle the key in software.
+
+Found on the Powkiddy A12 (RK3128) with an RTL8192EU (0bda:818b) on
+WPA2-PSK/CCMP: the key debug output showed the group key (index 1) in
+entry 0 and the pairwise key in entry 1. With this change the station
+answers broadcast ARP; reloading the unpatched module brings the
+failure back (TEST_LOG test 122).
+
+--- a/drivers/net/wireless/realtek/rtl8xxxu/core.c
++++ b/drivers/net/wireless/realtek/rtl8xxxu/core.c
+@@ -7006,11 +7006,14 @@
+ 	return 0;
+ }
+ 
++#define RTL8XXXU_NUM_DEFAULT_KEYS	4
++
+ static int rtl8xxxu_get_free_sec_cam(struct ieee80211_hw *hw)
+ {
+ 	struct rtl8xxxu_priv *priv = hw->priv;
+ 
+-	return find_first_zero_bit(priv->cam_map, priv->fops->max_sec_cam_num);
++	return find_next_zero_bit(priv->cam_map, priv->fops->max_sec_cam_num,
++				  RTL8XXXU_NUM_DEFAULT_KEYS);
+ }
+ 
+ static int rtl8xxxu_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+@@ -7068,8 +7071,13 @@
+ 	switch (cmd) {
+ 	case SET_KEY:
+ 
+-		retval = rtl8xxxu_get_free_sec_cam(hw);
+-		if (retval < 0)
++		if (vif->type == NL80211_IFTYPE_STATION &&
++		    !(key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
++			retval = key->keyidx;
++		else
++			retval = rtl8xxxu_get_free_sec_cam(hw);
++		if (retval >= priv->fops->max_sec_cam_num ||
++		    test_bit(retval, priv->cam_map))
+ 			return -EOPNOTSUPP;
+ 
+ 		key->hw_key_idx = retval;

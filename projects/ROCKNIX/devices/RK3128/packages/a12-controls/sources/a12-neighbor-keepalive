@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Adapters on rtl8xxxu do not answer broadcast ARP requests, so peers cannot
+# find the device. Peers learn its address from its own requests; ping them
+# periodically.
+# "loop" keeps one process doing a round every 20 s (udev starts it for
+# rtl8xxxu adapters only); without it, one round.
+config=${A12_KEEPALIVE_CONFIG:-/storage/.config/a12-keepalive.conf}
+round() {
+  hosts=""
+  [ -r "$config" ] && hosts=$(sed -n 's/^HOSTS=//p' "$config" | tr -d '"')
+  gateway=$(ip route show default 2>/dev/null | awk '/^default/ { print $3; exit }')
+  for host in $gateway $hosts; do
+    case "$host" in
+      *[!0-9.]*|"") continue ;;
+    esac
+    ping -c 1 -W 2 "$host" >/dev/null 2>&1 || logger -t a12-keepalive "no reply from $host"
+  done
+}
+if [ "$1" = loop ]; then
+  while :; do
+    round
+    sleep "${A12_KEEPALIVE_INTERVAL:-20}"
+  done
+fi
+round
+exit 0
